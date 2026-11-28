@@ -1,0 +1,66 @@
+--- a/tools/stack_check.py
++++ b/tools/stack_check.py
+@@ -41,7 +41,8 @@
+ TASK_RE = re.compile(r'\bxTaskCreate(?:Static)?\s*\(\s*&?\s*(' + IDENT + r')\s*,\s*("(?:[^"\\]|\\.)*"|[^,]+?)\s*,\s*'
+                      r'([^,]+?)\s*,')
+ # The callee of a call expression: a name, then members and subscripts, maybe as (*p)
+-CHAIN = IDENT + r'(?:\s*(?:\.|->)\s*' + IDENT + r'|\s*\[[^\]]*\])*'
++SUBSCRIPT = r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]"
++CHAIN = IDENT + r'(?:\s*(?:\.|->)\s*' + IDENT + r'|\s*' + SUBSCRIPT + r')*'
+ CALLEE_RE = re.compile(r'\(?\s*\*?\s*(' + CHAIN + r')\s*\)?\s*\(')
+ CALLBASE_RE = re.compile(r'\(?\s*(' + IDENT + r')\s*\(\s*\)\s*\)?\s*(?:\.|->)\s*(' + CHAIN + r')\s*\(')
+ ASSIGN_RE = re.compile(r'(?<![\w.>\]])(' + CHAIN + r')\s*=(?!=)\s*([^;{}]+?)\s*;')
+@@ -750,7 +751,7 @@
+     def chain_key(self, ft, off, chain, base_type=None):
+         """("m", type, field) / ("f", field) for a member, ("p", function, index) for a parameter, ("v", file, name)
+         for a variable. base_type: the type of the chain's first part when it is a call's result"""
+-        chain = re.sub(r"\[[^\]]*\]", "", chain)
++        chain = re.sub(SUBSCRIPT, "", chain)
+         parts = re.split(r"\s*(?:\.|->)\s*", chain.strip())
+         if base_type is not None:
+             parts = ["-"] + parts
+@@ -802,10 +803,21 @@
+             name = m.group(2)
+             defs = ft.macros.get(name)
+             if defs is None:
+-                for other in self.files.values():
+-                    if name in other.macros:
+-                        defs = other.macros[name]
++                # Prefer directly included headers over unrelated translation units.
++                # E.g. APRS and debuglink both define LOCK/UNLOCK differently.
++                includes = re.findall(r'^\s*#\s*include\s+"([^"\n]+)"', "\n".join(ft.raw_lines), re.M)
++                for inc in includes:
++                    for path, other in self.files.items():
++                        if (path == inc or path.endswith("/" + inc)) and name in other.macros:
++                            defs = other.macros[name]
++                            break
++                    if defs is not None:
+                         break
++                if defs is None:
++                    for other in self.files.values():
++                        if name in other.macros:
++                            defs = other.macros[name]
++                            break
+             if not defs:
+                 return [text]
+             outs = []
+@@ -1570,6 +1582,19 @@
+         kx, ky = (model.chain_key(f, f.code.index("cb();"), "cb") for f in (fx, fy))
+         check(kx == ("p", "x.c:start", 1) and ky == ("p", "start", 1),
+               "two files' static functions of one name keep their parameters apart: %s %s" % (kx, ky))
++        # A private macro in an unrelated source must not shadow an included header.
++        model.files["wrong.c"] = FileText("wrong.c", "#define LOCK() wrong_fn()\n")
++        model.files["private.h"] = FileText("private.h", "#define LOCK() correct_fn()\n")
++        caller = FileText("caller.c", '#include "private.h"\nvoid f(void) { LOCK(); }\n')
++        check(model.expand(caller, "LOCK()") == ["correct_fn()"],
++              "included header wins over an unrelated macro of the same name")
++        check(model.expand(model.files["t.c"], "LOCK()") == ["lock_fn()"],
++              "translation unit macro still wins")
++        nested = "dev[stack[i].scr].ops->go(1)"
++        keys, shown = [], []
++        model.callees(model.files["t.c"], 0, nested, keys, shown)
++        check(keys == [("m", model.resolve_type("ops_t"), "go")],
++              "nested array subscript retains typed callback: %s" % keys)
+         t = Table()
+         t.ptr["go"] = ["leaf"]
+         an3 = Analysis(g, model, t, DEFAULT_LIB_BYTES)
