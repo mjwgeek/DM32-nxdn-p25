@@ -245,6 +245,9 @@ def prepare(tree, dstar=False):
 	if dstar:
 		run('git', 'apply', '--binary', PATCH_DIR / 'issue117-dstar-gain-range-test.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-fm-rx-squelch.patch', cwd=tree)
+	# Resolve APRS lock macros and nested UI callback subscripts in the stack checker.
+	run('git', 'apply', '--binary', PATCH_DIR / 'stack-check-pointer-resolution.patch', cwd=tree)
+	run('python3', 'tools/stack_check.py', '--self-test', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 
