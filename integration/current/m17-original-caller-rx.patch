@@ -1,0 +1,102 @@
+diff --git a/core/m17/m17_engine.c b/core/m17/m17_engine.c
+--- a/core/m17/m17_engine.c
++++ b/core/m17/m17_engine.c
+@@ -120,2 +120,17 @@
+-static void call_lsf(m17_engine_t *e, const uint8_t lsf[M17_LSF_BYTES], bool late)
+-{
++// ECD (unencrypted META subtype 2) carries the originator before the optional second address.
++// Keep the primary RF address as a fallback; do not interpret encrypted or other META types.
++static bool original_caller(const m17_lsf_t *l, char out[M17_CALLSIGN_LEN + 1])
++{
++	if (M17_TYPE_ENC(l->type) != 0 || ((l->type >> 5) & 3u) != 2u)
++		return false;
++	uint64_t a = 0;
++	for (unsigned i = 0; i < 6; ++i)
++		a = (a << 8) | l->meta[i];
++	if (!a || a > M17_ADDR_MAX)
++		return false;
++	m17_addr_decode(a, out);
++	return out[0] != '\0';
++}
++
++static void call_lsf(m17_engine_t *e, const uint8_t lsf[M17_LSF_BYTES], bool late)
++{
+@@ -130,2 +145,5 @@
+-	m17_addr_decode(l.src, e->call.src);
+-	m17_addr_decode(l.dst, e->call.dst);
++	m17_addr_decode(l.src, e->call.src);
++	char caller[M17_CALLSIGN_LEN + 1];
++	if (original_caller(&l, caller))
++		strcpy(e->call.src, caller);
++	m17_addr_decode(l.dst, e->call.dst);
+@@ -172,2 +190,2 @@
+-		e->acc_mask = 0x3F;	// nothing more to rebuild
+-		return;
++		e->acc_mask = 0;	// META may change on later LICH cycles
++		return;
+@@ -182,13 +200,25 @@
+-	if (e->st.lich_ok && e->acc_mask != 0x3F) {
+-		// Late entry: the LSF rebuilt from the six LICH chunks
+-		uint8_t cnt = (uint8_t)(e->st.lich[5] >> 5);
+-
+-		memcpy(e->acc + 5 * cnt, e->st.lich, 5);
+-		e->acc_mask |= (uint8_t)(1u << cnt);
+-		if (e->acc_mask == 0x3F) {
+-			if (m17_crc(e->acc, M17_LSF_BYTES) == 0)
+-				call_lsf(e, e->acc, true);
+-			else
+-				e->acc_mask = 0;	// a chunk was wrong: collect them again
+-		}
+-	}
++	if (e->st.lich_ok) {
++		// Collect complete cycles, including after acquisition: gateways can rotate META.
++		uint8_t cnt = (uint8_t)(e->st.lich[5] >> 5);
++		if (e->acc_mask & (1u << cnt))
++			e->acc_mask = 0;
++		memcpy(e->acc + 5 * cnt, e->st.lich, 5);
++		e->acc_mask |= (uint8_t)(1u << cnt);
++		if (e->acc_mask == 0x3F) {
++			e->acc_mask = 0;
++			if (!e->call.have_lsf) {
++				call_lsf(e, e->acc, true);
++			} else if (!memcmp(e->acc, e->lsf, 12)) {
++				// Same on-air source and destination; accept only CRC-valid clear ECD.
++				// Preserve the caller through ordinary text/GNSS cycles; never restart audio.
++				m17_lsf_t l;
++				char caller[M17_CALLSIGN_LEN + 1];
++				if (m17_lsf_unpack(e->acc, &l) &&
++				    ((l.type ^ e->call.type) & (uint16_t)~0x60u) == 0 &&
++				    original_caller(&l, caller) && strcmp(caller, e->call.src)) {
++					strcpy(e->call.src, caller);
++					view_call(e);
++				}
++			}
++		}
++	}
+diff --git a/tests/host/m17Test.c b/tests/host/m17Test.c
+--- a/tests/host/m17Test.c
++++ b/tests/host/m17Test.c
+@@ -584,2 +584,13 @@
+-	for (unsigned f = 0; f < SM_FRAMES; f++) {
+-		pattern(f, d);
++	for (unsigned f = 0; f < SM_FRAMES; f++) {
++		// A hotspot starts with its own address, then sends the originator in ECD.
++		if (f == 6) {
++			m17_lsf_t ecd = l;
++			ecd.type |= (2u << 5);
++			uint64_t a = m17_addr_encode("DH5YM");
++			for (int j = 5; j >= 0; --j, a >>= 8)
++				ecd.meta[j] = (uint8_t)a;
++			m17_lsf_pack(&ecd, lsf);
++		}
++		if (f == 12)
++			m17_lsf_pack(&l, lsf); // ordinary metadata must not erase caller
++		pattern(f, d);
+@@ -617,2 +628,5 @@
+-			if (si < 2)
+-				CHECK(rx.starts == 1 && !rx.call.late && good == SM_FRAMES && rx.ends == 1);
++			if (si < 2) {
++				CHECK(rx.starts == 1 && !rx.call.late && good == SM_FRAMES && rx.ends == 1);
++				CHECK(strcmp(rx.call.src, "XE1POC") == 0);
++				CHECK(strcmp(rx.e.view.rx.src, "DH5YM") == 0);
++			}
