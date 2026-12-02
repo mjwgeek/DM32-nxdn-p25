@@ -1,0 +1,35 @@
+diff --git a/M17Control.cpp b/M17Control.cpp
+--- a/M17Control.cpp
++++ b/M17Control.cpp
+@@ -758,6 +758,15 @@
+ 		::memset(m_netText, 0x00U, 4U * M17_META_LENGTH_BYTES);
+ 		m_netGNSSFrame = GNSS_NONE;
+ 
++		// Preserve the network originator in clear voice ECD on the opening RF LSF.
++		if ((m_netState == RPT_NET_STATE::AUDIO || m_netState == RPT_NET_STATE::DATA_AUDIO) &&
++		    m_netLSF.getEncryptionType() == M17_ENCRYPTION_TYPE_NONE) {
++			unsigned char meta[M17_META_LENGTH_BYTES] = {};
++			CM17Utils::encodeCallsign(m_source, meta);
++			m_netLSF.setEncryptionSubType(M17_ENCRYPTION_SUB_TYPE_CALLSIGNS);
++			m_netLSF.setMeta(meta);
++		}
++
+ 		// Create a dummy start message
+ 		unsigned char start[M17_FRAME_LENGTH_BYTES + 2U];
+ 
+@@ -823,6 +832,15 @@
+ 			}
+ 
+ 			processGNSS(m_netLSF, false);
++			// Rotate ECD into a complete six-frame LICH cycle every 48 voice frames.
++			// Process original META first; do not replace encrypted metadata.
++			if (m_netLSF.getEncryptionType() == M17_ENCRYPTION_TYPE_NONE &&
++			    m_netFrames % 48U == 0U) {
++				unsigned char meta[M17_META_LENGTH_BYTES] = {};
++				CM17Utils::encodeCallsign(m_source, meta);
++				m_netLSF.setEncryptionSubType(M17_ENCRYPTION_SUB_TYPE_CALLSIGNS);
++				m_netLSF.setMeta(meta);
++			}
+ 		}
+ 
+ 		unsigned char data[M17_FRAME_LENGTH_BYTES + 2U];
