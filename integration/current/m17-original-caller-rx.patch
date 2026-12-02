@@ -1,7 +1,10 @@
 diff --git a/core/m17/m17_engine.c b/core/m17/m17_engine.c
 --- a/core/m17/m17_engine.c
 +++ b/core/m17/m17_engine.c
-@@ -120,2 +120,17 @@
+@@ -117,8 +117,23 @@
+ 	view_call(e);
+ }
+ 
 -static void call_lsf(m17_engine_t *e, const uint8_t lsf[M17_LSF_BYTES], bool late)
 -{
 +// ECD (unencrypted META subtype 2) carries the originator before the optional second address.
@@ -21,7 +24,13 @@ diff --git a/core/m17/m17_engine.c b/core/m17/m17_engine.c
 +
 +static void call_lsf(m17_engine_t *e, const uint8_t lsf[M17_LSF_BYTES], bool late)
 +{
-@@ -130,2 +145,5 @@
+ 	m17_lsf_t l;
+ 
+ 	if (!m17_lsf_unpack(lsf, &l))
+@@ -127,8 +142,11 @@
+ 	e->call.have_lsf = true;
+ 	e->call.late = late;
+ 	e->call.type = l.type;
 -	m17_addr_decode(l.src, e->call.src);
 -	m17_addr_decode(l.dst, e->call.dst);
 +	m17_addr_decode(l.src, e->call.src);
@@ -29,12 +38,24 @@ diff --git a/core/m17/m17_engine.c b/core/m17/m17_engine.c
 +	if (original_caller(&l, caller))
 +		strcpy(e->call.src, caller);
 +	m17_addr_decode(l.dst, e->call.dst);
-@@ -172,2 +190,2 @@
+ 	if (!wanted(e)) {
+ 		view_begin(e);
+ 		e->view.rx_rejects++;
+@@ -169,8 +187,8 @@
+ 		call_end(e);
+ 		call_begin(e);
+ 		call_lsf(e, e->acc, false);
 -		e->acc_mask = 0x3F;	// nothing more to rebuild
 -		return;
 +		e->acc_mask = 0;	// META may change on later LICH cycles
 +		return;
-@@ -182,13 +200,25 @@
+ 	}
+ 	if (e->kind != SYNC_STREAM + 1)
+ 		return;
+@@ -179,19 +197,31 @@
+ 	view_begin(e);
+ 	e->view.rx_frames++;
+ 	view_end(e);
 -	if (e->st.lich_ok && e->acc_mask != 0x3F) {
 -		// Late entry: the LSF rebuilt from the six LICH chunks
 -		uint8_t cnt = (uint8_t)(e->st.lich[5] >> 5);
@@ -73,10 +94,16 @@ diff --git a/core/m17/m17_engine.c b/core/m17/m17_engine.c
 +			}
 +		}
 +	}
+ 	if (e->recheck) {
+ 		e->recheck = false;
+ 		judge(e);
 diff --git a/tests/host/m17Test.c b/tests/host/m17Test.c
 --- a/tests/host/m17Test.c
 +++ b/tests/host/m17Test.c
-@@ -584,2 +584,13 @@
+@@ -581,8 +581,19 @@
+ 	m17_lsf_frame(lsf, syms);
+ 	for (uint16_t i = 0; i < M17_FRAME_SYMS; i++)
+ 		air[air_n++] = air_sym_get(syms, i);
 -	for (unsigned f = 0; f < SM_FRAMES; f++) {
 -		pattern(f, d);
 +	for (unsigned f = 0; f < SM_FRAMES; f++) {
@@ -92,7 +119,13 @@ diff --git a/tests/host/m17Test.c b/tests/host/m17Test.c
 +		if (f == 12)
 +			m17_lsf_pack(&l, lsf); // ordinary metadata must not erase caller
 +		pattern(f, d);
-@@ -617,2 +628,5 @@
+ 		m17_stream_frame(lsf, (uint8_t)(f % 6), (uint16_t)(f | (f == SM_FRAMES - 1 ? 0x8000u : 0)), d, syms);
+ 		for (uint16_t i = 0; i < M17_FRAME_SYMS; i++)
+ 			air[air_n++] = air_sym_get(syms, i);
+@@ -614,8 +625,11 @@
+ 			}
+ 			printf("m17 soft modem: RRC %.1f, noise %3.0f counts: calls %u (late %d), frames %u/%u in order, ends %u\n",
+ 			       alphas[a], sigmas[si], rx.starts, rx.call.late, good, SM_FRAMES, rx.ends);
 -			if (si < 2)
 -				CHECK(rx.starts == 1 && !rx.call.late && good == SM_FRAMES && rx.ends == 1);
 +			if (si < 2) {
@@ -100,3 +133,6 @@ diff --git a/tests/host/m17Test.c b/tests/host/m17Test.c
 +				CHECK(strcmp(rx.call.src, "XE1POC") == 0);
 +				CHECK(strcmp(rx.e.view.rx.src, "DH5YM") == 0);
 +			}
+ 		}
+ 	}
+ }
