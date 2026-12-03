@@ -1,7 +1,7 @@
 diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 --- a/core/ui/ui_screens.c
 +++ b/core/ui/ui_screens.c
-@@ -514,20 +514,70 @@
+@@ -514,20 +514,78 @@
  	return 0;
  }
  
@@ -14,20 +14,23 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 +static int gps_probe_x, gps_probe_y, gps_probe_pitch;
 +static color_t gps_probe_bg;
 +static unsigned gps_probe_draws;
-+unsigned ui_classic_gps_probe(unsigned *draws)
++unsigned ui_classic_gps_probe(unsigned *draws, unsigned *ink)
 +{
 +    *draws = gps_probe_draws;
++    *ink = gps_probe_bg;
 +    if (!gps_probe_draws) return 255;
 +    unsigned mask = 0;
 +    for (int i = 0; i < 4; ++i)
-+        if (gfx_get_pixel(gps_probe_x + i * gps_probe_pitch, gps_probe_y) != gps_probe_bg)
++        if (gfx_get_pixel(gps_probe_x + i * gps_probe_pitch, gps_probe_y) != gps_probe_bg) {
 +            mask |= 1u << i;
++            *ink = gfx_get_pixel(gps_probe_x + i * gps_probe_pitch, gps_probe_y);
++        }
 +    return mask;
 +}
 +#endif
 +/* GPS acquisition and valid-fix bars, drawn in the former Classic RSSI footprint. */
 +static __attribute__((noinline)) void factory_gps_signal(int x, int y, int w, int h,
-+                                        color_t fg, color_t bg)
++                                        color_t fg, color_t bg, bool filled)
  {
 -    uint8_t lit = rssi_bars(dbm);
 +#ifdef GFX_FIT_TRACE
@@ -64,6 +67,11 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 -        gfx_icon_bars(x, y, w, h, 4, lit, on, off);
 -        return;
 -    }
++    // Zero tracked satellites: blank. Normal color themes reuse their readable meaning colors.
++    // A filled accent strip or monochrome screen keeps its contrasting foreground.
++    if (!lit) return;
++    if (CONFIG_UI_COLOR && gfx_bpp() != 1 && !filled)
++        fg = lit == 1 ? ui_col.tx : lit == 2 ? ui_col.warn : ui_col.rx;
 +    // Unlit bars are erased to the actual strip background, never painted as solid gray bars.
 +    if (w < 13 || h < 6) {
 +        gfx_icon_bars(x, y, w, h, 4, lit, fg, bg);
@@ -91,7 +99,7 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
          if (factory_ui_enabled())
 -            factory_signal(rx, by - 1, sw, bh + 1, v->rssi_dbm, sfg,
 -                           filled ? sfg : ui_col.rx, filled ? ui_col.idle : ui_col.line);
-+            factory_gps_signal(rx, by - 1, sw, bh + 1, sfg, sbg);
++            factory_gps_signal(rx, by - 1, sw, bh + 1, sfg, sbg, filled);
          else
              gfx_icon_bars(rx, by - 1, sw, bh + 1, 4, rssi_bars(v->rssi_dbm), sfg, filled ? ui_col.idle : ui_col.line);
 @@ -815,6 +815,6 @@
@@ -141,13 +149,13 @@ diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
 diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
 --- a/tests/host/uiFlowTest.c
 +++ b/tests/host/uiFlowTest.c
-@@ -3200,3 +3200,38 @@
+@@ -3200,3 +3200,43 @@
  static void factory_classic_checks(void)
  {
 +    // Test the live service and rendered pixels through the ordinary Home refresh.
 +#if CONFIG_GPS && CONFIG_GPS_SKY && defined(GFX_FIT_TRACE)
 +    extern void sim_classic_gps_fixture(int state);
-+    extern unsigned ui_classic_gps_probe(unsigned *draws);
++    extern unsigned ui_classic_gps_probe(unsigned *draws, unsigned *ink);
 +    const char *const gps_sizes[] = {"240x320", "240x320i10x5"};
 +    const int states[] = {0, 1, 2, 3, 5, 4, 2, -1, 0};
 +    const unsigned masks[] = {0, 1, 3, 7, 7, 15, 3, 0, 0};
@@ -160,20 +168,25 @@ diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
 +            printf("FAIL Classic GPS setup %s: %s\n", gps_sizes[g], err); fails++; continue;
 +        }
 +        ui_svc_setting_set(UI_SET_GPS, 1);
-+        unsigned before = 0, after = 0;
-+        ui_classic_gps_probe(&before);
++        // Normal strip: verify actual bar color in addition to count and refresh.
++        ui_svc_setting_set(UI_SET_STRIP, 0);
++        ui_strip_set(false);
++        unsigned before = 0, after = 0, ink = 0;
++        ui_classic_gps_probe(&before, &ink);
 +        for (unsigned j = 0; j < sizeof states / sizeof states[0]; ++j) {
 +            sim_classic_gps_fixture(states[j]);
 +            if (!sim_run("wait:2000", err, sizeof err)) { fails++; break; }
-+            unsigned mask = ui_classic_gps_probe(&after);
-+            if (after == before || mask != masks[j]) {
-+                printf("FAIL Classic GPS pixels %s state=%d mask=%u expected=%u draws=%u\n", gps_sizes[g], states[j], mask, masks[j], after-before); fails++;
++            unsigned mask = ui_classic_gps_probe(&after, &ink);
++            unsigned expected_ink = masks[j] == 0 ? ui_col.bg : masks[j] == 1 ? ui_col.tx :
++                                    masks[j] == 3 ? ui_col.warn : ui_col.rx;
++            if (after == before || mask != masks[j] || ink != expected_ink) {
++                printf("FAIL Classic GPS pixels %s state=%d mask=%u expected=%u color=%x expected=%x draws=%u\n", gps_sizes[g], states[j], mask, masks[j], ink, expected_ink, after-before); fails++;
 +            } else printf("# PASS Classic GPS rendered bars %s state=%d mask=%u\n", gps_sizes[g], states[j], mask);
 +            before = after;
 +        }
 +        sim_classic_gps_fixture(4);
 +        ui_svc_setting_set(UI_SET_GPS, 0);
-+        if (!sim_run("wait:2000", err, sizeof err) || ui_classic_gps_probe(&after) != 0 || after == before) {
++        if (!sim_run("wait:2000", err, sizeof err) || ui_classic_gps_probe(&after, &ink) != 0 || after == before) {
 +            printf("FAIL Classic GPS disabled %s\n", gps_sizes[g]); fails++;
 +        } else printf("# PASS Classic GPS disabled %s\n", gps_sizes[g]);
 +    }
