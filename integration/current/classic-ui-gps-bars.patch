@@ -56,7 +56,7 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 +static __attribute__((noinline)) void factory_gps_signal(int x, int y, int w, int h,
 +                                        uint8_t status, color_t fg, color_t on, color_t off)
  {
--    uint8_t lit = dbm == 0 ? 0 : rssi_bars(dbm);
+-    uint8_t lit = rssi_bars(dbm);
 +    if (status == UI_GPS_OFF) return;
 +    uint8_t lit = status == UI_GPS_FIX ? 4 : status - UI_GPS_SEARCHING;
      if (w < 13 || h < 6) {
