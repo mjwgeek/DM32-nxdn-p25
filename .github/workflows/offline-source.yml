@@ -1,0 +1,22 @@
+name: Offline source export
+on:
+  push:
+    branches: [gps-offline-source-export]
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare pinned firmware sources (no compilation)
+        run: |
+          python3 -c 'from pathlib import Path; from tools.build_current import prepare; prepare(Path("build/current").resolve(), True)'
+          tar --exclude=.git --exclude=build -czf offline-source.tar.gz -C build/current .
+          git rev-parse HEAD > export-commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dm32-offline-source-129bb44
+          path: |
+            offline-source.tar.gz
+            export-commit.txt
