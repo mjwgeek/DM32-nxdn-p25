@@ -12,7 +12,7 @@ name: Firmware
 
 on:
   push:
-    branches: [main]
+    branches: [main, classic-ui-gps-bars]
   pull_request:
     branches: [main]
   workflow_dispatch:
