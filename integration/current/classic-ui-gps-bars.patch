@@ -1,7 +1,47 @@
+diff --git a/core/ui/ui_screens.h b/core/ui/ui_screens.h
+--- a/core/ui/ui_screens.h
++++ b/core/ui/ui_screens.h
+@@ -125,5 +125,6 @@
+ 	bool home_no_zone, home_compact_dual;
+ 	uint8_t home_text_color;
+ 	uint8_t gps_status;	// UI_GPS_*
++	uint8_t gps_bars;	// tracked satellites, capped at 3; 4 only for a valid fix
+ 	bool privacy;		// the next DMR transmission is encrypted
+ 	bool hear_all;		// hear all latched (quick tile 5 on DMR); follows the radio view where the radio has it
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -2635,7 +2635,24 @@
+ 			ui_position_t pos;
+ 			ui_st.gps_status = UI_GPS_OFF;
+-			if ((ui_svc_features() & UI_FEAT_GPS) && ui_svc_setting_get(UI_SET_GPS) != 0)
+-				ui_st.gps_status = ui_svc_position(&pos) && pos.fix ? UI_GPS_FIX : UI_GPS_SEARCHING;
++			ui_st.gps_bars = 0;
++			if (ui_svc_setting_get(UI_SET_GPS) != 0) {
++				ui_st.gps_status = UI_GPS_SEARCHING;
++				if (ui_svc_position(&pos)) {
++					if (pos.fix) {
++						ui_st.gps_status = UI_GPS_FIX;
++						ui_st.gps_bars = 4;
++					} else {
++#if CONFIG_GPS_SKY
++						ui_gps_sat_t sat;
++						for (uint8_t i = 0; i < pos.in_view && ui_st.gps_bars < 3; ++i) {
++							if (!ui_svc_gps_sat(i, &sat)) break;
++							if (sat.snr) ++ui_st.gps_bars;
++						}
++#endif
++						if (!pos.in_view) ui_st.gps_bars = pos.sats < 3 ? pos.sats : 3;
++					}
++				}
++			}
+ 		}
+ #endif
+ 		last_refresh = now;
 diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 --- a/core/ui/ui_screens.c
 +++ b/core/ui/ui_screens.c
-@@ -514,20 +514,78 @@
+@@ -514,20 +514,58 @@
  	return 0;
  }
  
@@ -30,7 +70,7 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 +#endif
 +/* GPS acquisition and valid-fix bars, drawn in the former Classic RSSI footprint. */
 +static __attribute__((noinline)) void factory_gps_signal(int x, int y, int w, int h,
-+                                        color_t fg, color_t bg, bool filled)
++                                        uint8_t lit, color_t fg, color_t bg, bool filled)
  {
 -    uint8_t lit = rssi_bars(dbm);
 +#ifdef GFX_FIT_TRACE
@@ -41,28 +81,7 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 +    gps_probe_bg = bg;
 +    ++gps_probe_draws;
 +#endif
-+    uint8_t lit = 0;
 +    gfx_fill(x, y, w, h, bg);
-+#if CONFIG_GPS
-+    // Read the same live board GPS service as Tools > Position, not the cached Home status.
-+    if (ui_svc_setting_get(UI_SET_GPS) == 0) return;
-+    ui_position_t pos;
-+    if (ui_svc_position(&pos)) {
-+        if (pos.fix) lit = 4;
-+        else {
-+#if CONFIG_GPS_SKY
-+            ui_gps_sat_t sat;
-+            for (uint8_t i = 0; i < pos.in_view && lit < 3; ++i) {
-+                if (!ui_svc_gps_sat(i, &sat)) break;
-+                if (sat.snr) ++lit;
-+            }
-+#endif
-+            if (!pos.in_view) lit = pos.sats < 3 ? pos.sats : 3;
-+        }
-+    }
-+#else
-+    return;
-+#endif
 -    if (w < 13 || h < 6) {
 -        gfx_icon_bars(x, y, w, h, 4, lit, on, off);
 -        return;
@@ -71,7 +90,8 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 +    // A filled accent strip or monochrome screen keeps its contrasting foreground.
 +    if (!lit) return;
 +    if (CONFIG_UI_COLOR && gfx_bpp() != 1 && !filled)
-+        fg = lit == 1 ? ui_col.tx : lit == 2 ? ui_col.warn : ui_col.rx;
++        fg = lit == 1 ? ui_col.tx : lit == 2 ? ui_col.warn :
++             lit == 3 ? RGB565(0, 144, 40) : (bg == RGB565(255,255,255) ? RGB565(0,192,40) : RGB565(0,255,0));
 +    // Unlit bars are erased to the actual strip background, never painted as solid gray bars.
 +    if (w < 13 || h < 6) {
 +        gfx_icon_bars(x, y, w, h, 4, lit, fg, bg);
@@ -99,7 +119,7 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
          if (factory_ui_enabled())
 -            factory_signal(rx, by - 1, sw, bh + 1, v->rssi_dbm, sfg,
 -                           filled ? sfg : ui_col.rx, filled ? ui_col.idle : ui_col.line);
-+            factory_gps_signal(rx, by - 1, sw, bh + 1, sfg, sbg, filled);
++            factory_gps_signal(rx, by - 1, sw, bh + 1, s->gps_bars, sfg, sbg, filled);
          else
              gfx_icon_bars(rx, by - 1, sw, bh + 1, 4, rssi_bars(v->rssi_dbm), sfg, filled ? ui_col.idle : ui_col.line);
 @@ -815,6 +815,6 @@
@@ -149,7 +169,7 @@ diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
 diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
 --- a/tests/host/uiFlowTest.c
 +++ b/tests/host/uiFlowTest.c
-@@ -3200,3 +3200,43 @@
+@@ -3200,3 +3200,44 @@
  static void factory_classic_checks(void)
  {
 +    // Test the live service and rendered pixels through the ordinary Home refresh.
@@ -178,7 +198,8 @@ diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
 +            if (!sim_run("wait:2000", err, sizeof err)) { fails++; break; }
 +            unsigned mask = ui_classic_gps_probe(&after, &ink);
 +            unsigned expected_ink = masks[j] == 0 ? ui_col.bg : masks[j] == 1 ? ui_col.tx :
-+                                    masks[j] == 3 ? ui_col.warn : ui_col.rx;
++                                    masks[j] == 3 ? ui_col.warn : masks[j] == 7 ? RGB565(0,144,40) :
++                                    (ui_col.bg == RGB565(255,255,255) ? RGB565(0,192,40) : RGB565(0,255,0));
 +            if (after == before || mask != masks[j] || ink != expected_ink) {
 +                printf("FAIL Classic GPS pixels %s state=%d mask=%u expected=%u color=%x expected=%x draws=%u\n", gps_sizes[g], states[j], mask, masks[j], ink, expected_ink, after-before); fails++;
 +            } else printf("# PASS Classic GPS rendered bars %s state=%d mask=%u\n", gps_sizes[g], states[j], mask);
