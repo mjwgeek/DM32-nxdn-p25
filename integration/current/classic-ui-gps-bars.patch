@@ -1,7 +1,7 @@
 diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 --- a/core/ui/ui_screens.c
 +++ b/core/ui/ui_screens.c
-@@ -514,20 +514,46 @@
+@@ -514,20 +514,70 @@
  	return 0;
  }
  
@@ -9,12 +9,37 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 - * Zero denotes unavailable RSSI in the graph. */
 -static __attribute__((noinline)) void factory_signal(int x, int y, int w, int h,
 -                                        int16_t dbm, color_t fg, color_t on, color_t off)
++#ifdef GFX_FIT_TRACE
++// Host-only probe of the actual icon footprint, not a second implementation of GNSS state.
++static int gps_probe_x, gps_probe_y, gps_probe_pitch;
++static color_t gps_probe_bg;
++static unsigned gps_probe_draws;
++unsigned ui_classic_gps_probe(unsigned *draws)
++{
++    *draws = gps_probe_draws;
++    if (!gps_probe_draws) return 255;
++    unsigned mask = 0;
++    for (int i = 0; i < 4; ++i)
++        if (gfx_get_pixel(gps_probe_x + i * gps_probe_pitch, gps_probe_y) != gps_probe_bg)
++            mask |= 1u << i;
++    return mask;
++}
++#endif
 +/* GPS acquisition and valid-fix bars, drawn in the former Classic RSSI footprint. */
 +static __attribute__((noinline)) void factory_gps_signal(int x, int y, int w, int h,
 +                                        color_t fg, color_t bg)
  {
 -    uint8_t lit = rssi_bars(dbm);
++#ifdef GFX_FIT_TRACE
++    int glyph = w >= 13 && h >= 6 ? 6 : 0;
++    gps_probe_x = x + glyph;
++    gps_probe_y = y + h - 1;
++    gps_probe_pitch = (w - glyph + 1) / 4;
++    gps_probe_bg = bg;
++    ++gps_probe_draws;
++#endif
 +    uint8_t lit = 0;
++    gfx_fill(x, y, w, h, bg);
 +#if CONFIG_GPS
 +    // Read the same live board GPS service as Tools > Position, not the cached Home status.
 +    if (ui_svc_setting_get(UI_SET_GPS) == 0) return;
@@ -40,7 +65,6 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 -        return;
 -    }
 +    // Unlit bars are erased to the actual strip background, never painted as solid gray bars.
-+    gfx_fill(x, y, w, h, bg);
 +    if (w < 13 || h < 6) {
 +        gfx_icon_bars(x, y, w, h, 4, lit, fg, bg);
 +        return;
@@ -117,55 +141,41 @@ diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
 diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
 --- a/tests/host/uiFlowTest.c
 +++ b/tests/host/uiFlowTest.c
-@@ -20,3 +20,4 @@
- #include "ui/ui_screens.h"
-+#include "ui/gfx.h"
- #include "ui/i18n.h"
- #include "config.h"
-@@ -3200,3 +3200,47 @@
+@@ -3200,3 +3200,38 @@
  static void factory_classic_checks(void)
  {
-+    // Verify actual status-strip pixels on both radio geometries. No keys or forced redraws
-+    // after GPS transitions: the ordinary UI refresh must redraw the correct bars.
-+#if CONFIG_GPS && CONFIG_GPS_SKY
++    // Test the live service and rendered pixels through the ordinary Home refresh.
++#if CONFIG_GPS && CONFIG_GPS_SKY && defined(GFX_FIT_TRACE)
 +    extern void sim_classic_gps_fixture(int state);
++    extern unsigned ui_classic_gps_probe(unsigned *draws);
 +    const char *const gps_sizes[] = {"240x320", "240x320i10x5"};
 +    const int states[] = {0, 1, 2, 3, 5, 4, 2, -1, 0};
-+    const int expected[] = {0, 1, 2, 3, 3, 4, 2, 0, 0};
++    const unsigned masks[] = {0, 1, 3, 7, 7, 15, 3, 0, 0};
 +    for (unsigned g = 0; g < sizeof gps_sizes / sizeof gps_sizes[0]; ++g) {
 +        char err[240] = "";
 +        sim_reset(sim_geom_find(gps_sizes[g]), SIM_MAP_K);
 +        sim_classic_gps_fixture(0);
-+        ui_svc_setting_set(UI_SET_GPS, 1);
-+        if (!sim_run("ok 7 2 down down down down down down down down ok ok ok long:back battery:100 wait:2000 expect:screen=home", err, sizeof err)) {
++        if (!sim_run("ok 7 2 down down down down down down down down expect:shows=Visual_style ok ok ok expect:shows=Factory_Classic long:back wait:2000 battery:100", err, sizeof err) ||
++            ui_svc_setting_get(UI_SET_CLASSIC_STYLE) != UI_STYLE_FACTORY) {
 +            printf("FAIL Classic GPS setup %s: %s\n", gps_sizes[g], err); fails++; continue;
 +        }
-+        const font_t *f = ui_layout.small;
-+        int bh = f->ascent - 2 < 5 ? 5 : f->ascent - 2;
-+        int sw = bh + 4, h = bh + 1;
-+        int x = gfx_width() - gfx_text_width(f, "100%") - (bh * 2 + 2) - sw - f->w / 2;
-+        int ty = (ui_layout.strip_h - f->h) / 2;
-+        int y = ty + f->ascent - 1;
-+        int glyph = sw >= 13 && h >= 6 ? 6 : 0;
-+        int pitch = (sw - glyph + 1) / 4;
-+        color_t paper = gfx_get_pixel(x + glyph, y);
++        ui_svc_setting_set(UI_SET_GPS, 1);
++        unsigned before = 0, after = 0;
++        ui_classic_gps_probe(&before);
 +        for (unsigned j = 0; j < sizeof states / sizeof states[0]; ++j) {
 +            sim_classic_gps_fixture(states[j]);
-+            if (!sim_run("wait:2000 expect:screen=home", err, sizeof err)) { fails++; break; }
-+            bool ok = true;
-+            for (int b = 0; b < 4; ++b) {
-+                bool ink = gfx_get_pixel(x + glyph + b * pitch, y) != paper;
-+                if (ink != (b < expected[j])) ok = false;
-+            }
-+            if (!ok) { printf("FAIL Classic GPS rendered bars %s state=%d expected=%d\n", gps_sizes[g], states[j], expected[j]); fails++; }
-+            else printf("# PASS Classic GPS rendered bars %s state=%d bars=%d\n", gps_sizes[g], states[j], expected[j]);
++            if (!sim_run("wait:2000", err, sizeof err)) { fails++; break; }
++            unsigned mask = ui_classic_gps_probe(&after);
++            if (after == before || mask != masks[j]) {
++                printf("FAIL Classic GPS pixels %s state=%d mask=%u expected=%u draws=%u\n", gps_sizes[g], states[j], mask, masks[j], after-before); fails++;
++            } else printf("# PASS Classic GPS rendered bars %s state=%d mask=%u\n", gps_sizes[g], states[j], mask);
++            before = after;
 +        }
 +        sim_classic_gps_fixture(4);
 +        ui_svc_setting_set(UI_SET_GPS, 0);
-+        if (!sim_run("wait:2000", err, sizeof err)) fails++;
-+        for (int b = 0; b < 4; ++b) if (gfx_get_pixel(x + glyph + b * pitch, y) != paper) {
-+            printf("FAIL Classic GPS disabled %s\n", gps_sizes[g]); fails++; break;
-+        }
++        if (!sim_run("wait:2000", err, sizeof err) || ui_classic_gps_probe(&after) != 0 || after == before) {
++            printf("FAIL Classic GPS disabled %s\n", gps_sizes[g]); fails++;
++        } else printf("# PASS Classic GPS disabled %s\n", gps_sizes[g]);
 +    }
 +    sim_classic_gps_fixture(-2);
 +#endif
