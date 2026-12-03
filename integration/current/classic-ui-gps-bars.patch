@@ -78,3 +78,95 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
  	    (s->gps_status == UI_GPS_FIX || (s->now_ms / 1000u) % 2u == 0))
  		draw_gps(f, lx + f->w / 2, ty, s->gps_status == UI_GPS_FIX ? sfg : swarn);
  #endif
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -2166,7 +2166,19 @@
+ #define SIM_SATS	(sizeof(sim_sats) / sizeof(sim_sats[0]))
+ 
++// -2 normal fixture, -1 no fresh receiver data, 0..3 tracked, 4 fix, 5 six tracked without fix.
++static int classic_gps_fixture = -2;
++void sim_classic_gps_fixture(int state) { classic_gps_fixture = state; }
++
+ bool ui_svc_position(ui_position_t *out)
+ {
+ 	memset(out, 0, sizeof(*out));
++    if (classic_gps_fixture != -2) {
++        if (classic_gps_fixture == -1) return false;
++        out->fix = classic_gps_fixture == 4;
++        out->mode = out->fix ? 3 : 1;
++        out->in_view = 6; // satellites in view, including those without signal
++        out->sats = out->fix ? 4 : 0;
++        return true;
++    }
+ 	out->fix = true;
+ 	out->sats = 9;
+@@ -2186,5 +2186,12 @@
+ bool ui_svc_gps_sat(uint8_t i, ui_gps_sat_t *out)
+ {
++    if (classic_gps_fixture != -2) {
++        if (classic_gps_fixture < 0 || i >= 6) return false;
++        *out = sim_sats[i];
++        out->snr = i < (classic_gps_fixture == 5 ? 6 : classic_gps_fixture) ? 35 : 0;
++        out->used = classic_gps_fixture == 4 && i < 4;
++        return true;
++    }
+ 	if (i >= SIM_SATS)
+ 		return false;
+ 	*out = sim_sats[i];
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -20,3 +20,4 @@
+ #include "ui/ui_screens.h"
++#include "ui/gfx.h"
+ #include "ui/i18n.h"
+ #include "config.h"
+@@ -3200,3 +3200,47 @@
+ static void factory_classic_checks(void)
+ {
++    // Verify actual status-strip pixels on both radio geometries. No keys or forced redraws
++    // after GPS transitions: the ordinary UI refresh must redraw the correct bars.
++#if CONFIG_GPS && CONFIG_GPS_SKY
++    extern void sim_classic_gps_fixture(int state);
++    const char *const gps_sizes[] = {"240x320", "240x320i10x5"};
++    const int states[] = {0, 1, 2, 3, 5, 4, 2, -1, 0};
++    const int expected[] = {0, 1, 2, 3, 3, 4, 2, 0, 0};
++    for (unsigned g = 0; g < sizeof gps_sizes / sizeof gps_sizes[0]; ++g) {
++        char err[240] = "";
++        sim_reset(sim_geom_find(gps_sizes[g]), SIM_MAP_K);
++        sim_classic_gps_fixture(0);
++        ui_svc_setting_set(UI_SET_GPS, 1);
++        if (!sim_run("ok 7 2 down down down down down down down down ok ok ok long:back battery:100 wait:2000 expect:screen=home", err, sizeof err)) {
++            printf("FAIL Classic GPS setup %s: %s\n", gps_sizes[g], err); fails++; continue;
++        }
++        const font_t *f = ui_layout.small;
++        int bh = f->ascent - 2 < 5 ? 5 : f->ascent - 2;
++        int sw = bh + 4, h = bh + 1;
++        int x = gfx_width() - gfx_text_width(f, "100%") - (bh * 2 + 2) - sw - f->w / 2;
++        int ty = (ui_layout.strip_h - f->h) / 2;
++        int y = ty + f->ascent - 1;
++        int glyph = sw >= 13 && h >= 6 ? 6 : 0;
++        int pitch = (sw - glyph + 1) / 4;
++        color_t paper = gfx_get_pixel(x + glyph, y);
++        for (unsigned j = 0; j < sizeof states / sizeof states[0]; ++j) {
++            sim_classic_gps_fixture(states[j]);
++            if (!sim_run("wait:2000 expect:screen=home", err, sizeof err)) { fails++; break; }
++            bool ok = true;
++            for (int b = 0; b < 4; ++b) {
++                bool ink = gfx_get_pixel(x + glyph + b * pitch, y) != paper;
++                if (ink != (b < expected[j])) ok = false;
++            }
++            if (!ok) { printf("FAIL Classic GPS rendered bars %s state=%d expected=%d\n", gps_sizes[g], states[j], expected[j]); fails++; }
++            else printf("# PASS Classic GPS rendered bars %s state=%d bars=%d\n", gps_sizes[g], states[j], expected[j]);
++        }
++        sim_classic_gps_fixture(4);
++        ui_svc_setting_set(UI_SET_GPS, 0);
++        if (!sim_run("wait:2000", err, sizeof err)) fails++;
++        for (int b = 0; b < 4; ++b) if (gfx_get_pixel(x + glyph + b * pitch, y) != paper) {
++            printf("FAIL Classic GPS disabled %s\n", gps_sizes[g]); fails++; break;
++        }
++    }
++    sim_classic_gps_fixture(-2);
++#endif
+     static const char *const sizes[] = { "240x320", "240x320i10x5" };
