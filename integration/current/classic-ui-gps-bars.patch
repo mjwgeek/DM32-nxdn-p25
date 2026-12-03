@@ -1,50 +1,7 @@
-diff --git a/core/ui/ui_screens.h b/core/ui/ui_screens.h
---- a/core/ui/ui_screens.h
-+++ b/core/ui/ui_screens.h
-@@ -98,6 +98,7 @@
- } ui_dual_t;
- #endif
- 
--enum { UI_GPS_OFF, UI_GPS_SEARCHING, UI_GPS_FIX };
-+// Searching through searching+3 encodes tracked satellites; only a valid fix is four bars.
-+enum { UI_GPS_OFF, UI_GPS_SEARCHING, UI_GPS_FIX = UI_GPS_SEARCHING + 4 };
- 
- // What the screens show besides the radio view; owned by the UI (ui_app.c)
-diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
---- a/core/ui/ui_app.c
-+++ b/core/ui/ui_app.c
-@@ -2635,7 +2635,25 @@
- 			ui_position_t pos;
- 			ui_st.gps_status = UI_GPS_OFF;
--			if ((ui_svc_features() & UI_FEAT_GPS) && ui_svc_setting_get(UI_SET_GPS) != 0)
--				ui_st.gps_status = ui_svc_position(&pos) && pos.fix ? UI_GPS_FIX : UI_GPS_SEARCHING;
-+			if ((ui_svc_features() & UI_FEAT_GPS) && ui_svc_setting_get(UI_SET_GPS) != 0) {
-+				ui_st.gps_status = UI_GPS_SEARCHING;
-+				if (ui_svc_position(&pos)) {
-+					if (pos.fix) {
-+						ui_st.gps_status = UI_GPS_FIX;
-+					} else {
-+						uint8_t tracked = 0;
-+#if CONFIG_GPS_SKY
-+						ui_gps_sat_t sat;
-+						for (uint8_t i = 0; i < pos.in_view && tracked < 3; ++i) {
-+							if (!ui_svc_gps_sat(i, &sat)) break;
-+							if (sat.snr) ++tracked;
-+						}
-+#endif
-+						// GGA is the fallback if a receiver/build has no satellite sky table.
-+						if (!pos.in_view) tracked = pos.sats < 3 ? pos.sats : 3;
-+						ui_st.gps_status = UI_GPS_SEARCHING + tracked;
-+					}
-+				}
-+			}
- 		}
- #endif
- 		last_refresh = now;
 diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 --- a/core/ui/ui_screens.c
 +++ b/core/ui/ui_screens.c
-@@ -514,20 +514,25 @@
+@@ -514,20 +514,46 @@
  	return 0;
  }
  
@@ -54,15 +11,40 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 -                                        int16_t dbm, color_t fg, color_t on, color_t off)
 +/* GPS acquisition and valid-fix bars, drawn in the former Classic RSSI footprint. */
 +static __attribute__((noinline)) void factory_gps_signal(int x, int y, int w, int h,
-+                                        uint8_t status, color_t fg, color_t on, color_t off)
++                                        color_t fg, color_t bg)
  {
 -    uint8_t lit = rssi_bars(dbm);
-+    if (status == UI_GPS_OFF) return;
-+    uint8_t lit = status == UI_GPS_FIX ? 4 : status - UI_GPS_SEARCHING;
-     if (w < 13 || h < 6) {
-         gfx_icon_bars(x, y, w, h, 4, lit, on, off);
-         return;
-     }
++    uint8_t lit = 0;
++#if CONFIG_GPS
++    // Read the same live board GPS service as Tools > Position, not the cached Home status.
++    if (ui_svc_setting_get(UI_SET_GPS) == 0) return;
++    ui_position_t pos;
++    if (ui_svc_position(&pos)) {
++        if (pos.fix) lit = 4;
++        else {
++#if CONFIG_GPS_SKY
++            ui_gps_sat_t sat;
++            for (uint8_t i = 0; i < pos.in_view && lit < 3; ++i) {
++                if (!ui_svc_gps_sat(i, &sat)) break;
++                if (sat.snr) ++lit;
++            }
++#endif
++            if (!pos.in_view) lit = pos.sats < 3 ? pos.sats : 3;
++        }
++    }
++#else
++    return;
++#endif
+-    if (w < 13 || h < 6) {
+-        gfx_icon_bars(x, y, w, h, 4, lit, on, off);
+-        return;
+-    }
++    // Unlit bars are erased to the actual strip background, never painted as solid gray bars.
++    gfx_fill(x, y, w, h, bg);
++    if (w < 13 || h < 6) {
++        gfx_icon_bars(x, y, w, h, 4, lit, fg, bg);
++        return;
++    }
 -    gfx_hline(x, y, 5, fg);
 -    gfx_pixel(x + 1, y + 1, fg);
 -    gfx_pixel(x + 3, y + 1, fg);
@@ -76,17 +58,16 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 +    gfx_pixel(x + 3, y + 2, fg);
 +    gfx_pixel(x + 4, y, fg);
 +    gfx_pixel(x + 5, y + 1, fg);
-     gfx_icon_bars(x + 6, y, w - 6, h, 4, lit, on, off);
+-    gfx_icon_bars(x + 6, y, w - 6, h, 4, lit, on, off);
++    gfx_icon_bars(x + 6, y, w - 6, h, 4, lit, fg, bg);
  }
  
-@@ -760,6 +760,7 @@
+@@ -760,6 +760,5 @@
  		rx -= sw + f->w / 2;
          if (factory_ui_enabled())
 -            factory_signal(rx, by - 1, sw, bh + 1, v->rssi_dbm, sfg,
 -                           filled ? sfg : ui_col.rx, filled ? ui_col.idle : ui_col.line);
-+            factory_gps_signal(rx, by - 1, sw, bh + 1, s->gps_status, sfg,
-+                           filled ? sfg : (s->gps_status == UI_GPS_FIX ? ui_col.rx : ui_col.warn),
-+                           filled ? ui_col.idle : ui_col.line);
++            factory_gps_signal(rx, by - 1, sw, bh + 1, sfg, sbg);
          else
              gfx_icon_bars(rx, by - 1, sw, bh + 1, 4, rssi_bars(v->rssi_dbm), sfg, filled ? ui_col.idle : ui_col.line);
 @@ -815,6 +815,6 @@
