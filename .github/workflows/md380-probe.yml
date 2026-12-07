@@ -1,0 +1,46 @@
+name: MD380 UHF diagnostic build
+on:
+  push:
+    branches: [md380-multimode]
+    paths:
+      - 'experiments/md380/**'
+      - '.github/workflows/md380-probe.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: md380-probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: RadioFoundry/RadioFoundry
+          ref: a4b7d594fcb15f3c8d8ff6f99311c251f1bcf783
+          path: radiofoundry
+          submodules: recursive
+          persist-credentials: false
+      - name: Install upstream pinned ARM toolchain
+        working-directory: radiofoundry
+        run: tools/install-arm-toolchain.sh
+      - name: Verify and build diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile experiments/md380/stage_probe.py
+          python3 experiments/md380/stage_probe.py radiofoundry --check
+          python3 -u experiments/md380/stage_probe.py radiofoundry --build 2>&1 | tee md380-build.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: md380-diagnostic-build-evidence
+          path: |
+            md380-build.log
+            radiofoundry/build/md380*/rfoundry_*.map
+          if-no-files-found: warn
