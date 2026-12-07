@@ -21,7 +21,7 @@ void md380_pc3_probe_init(void)
     if ((RCC->APB1ENR & RCC_APB1ENR_TIM2EN) ||
         (RCC->APB2ENR & RCC_APB2ENR_ADC2EN) ||
         (DMA2_Stream2->CR & DMA_SxCR_EN) ||
-        !timclk || timclk % RATE)
+        !timclk || timclk % RATE || ((uintptr_t)capture >> 24) != 0x20u)
         return;
     /* ADC1 has already initialized DMA2 and the shared ADC prescaler. */
     if (!(RCC->AHB1ENR & RCC_AHB1ENR_DMA2EN) ||
@@ -42,7 +42,6 @@ void md380_pc3_probe_init(void)
     DMA2_Stream2->CR = 0;
     DMA2->LIFCR = DMA_LIFCR_CTCIF2 | DMA_LIFCR_CHTIF2 |
                    DMA_LIFCR_CTEIF2 | DMA_LIFCR_CDMEIF2 | DMA_LIFCR_CFEIF2;
-    DMA_RAM_OK(capture);
     DMA2_Stream2->PAR = (uint32_t)(uintptr_t)&ADC2->DR;
     DMA2_Stream2->M0AR = (uint32_t)(uintptr_t)capture;
     DMA2_Stream2->NDTR = N;
