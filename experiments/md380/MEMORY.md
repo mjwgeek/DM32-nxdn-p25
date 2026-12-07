@@ -44,6 +44,28 @@ https://github.com/mjwgeek/DVMEGA-Multimode#what-we-left-out-and-what-we-optimiz
    frame drops. Compare identical feature sets and compiler versions
    before/after every optimization; keep map files.
 
+## Dual watch (single RF chain)
+
+Preserve dual-watch operation as a design goal, including mixed-mode A/B
+channels. Keep two lightweight channel contexts (frequency, mode, channel
+filters, scan timers, and only the acquisition metadata that remains
+valid across a retune). Keep one active heavy RX/voice workspace and one
+TX workspace where lifetimes permit. The radio alternates acquisition
+between A and B while idle; it parks on a valid call, holds through
+protocol-specific hang time, and resumes watching after release.
+PTT selects the configured transmit channel, stops scanning, and takes
+exclusive RF and workspace ownership.
+
+Retuning loses over-the-air samples and timing continuity. Reset or
+reacquire modem synchronization after a channel switch; do not resume
+stale FEC or codec history as though reception were continuous. Choose
+dwell times from measured synthesizer lock, modem setup and mode-specific
+sync acquisition; do not promise simultaneous reception or gap-free
+monitoring. Prioritize uninterrupted active voice over background scanning.
+Test mixed analog/digital and digital/digital pairs, late entry, short
+calls, priority behavior, PTT and mode-switch races. Measure extra
+per-channel RAM and worst-case acquisition latency independently.
+
 ## Validation order
 
 Baseline MD-380 UHF image -> PC3 characterization -> P25 conventional
