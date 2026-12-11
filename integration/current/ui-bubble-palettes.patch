@@ -2504,7 +2504,7 @@ index 9f5a70f..211874b 100644
 -			sb_str(&b, TR(SET_VALUE_THEME_DARK, "Dark"));
 +		if (s->id == UI_SET_THEME && v == UI_THEME_DARK) {
 +			int32_t style = ui_svc_setting_get(UI_SET_CLASSIC_STYLE);
-+			bool pink = style == UI_STYLE_PINK || style == UI_STYLE_RADIOFOUNDRY || style == UI_STYLE_FACTORY;
++			bool pink = style == UI_STYLE_PINK;
 +#if CONFIG_UI_BUBBLES
 +			pink = pink || style == UI_STYLE_BUBBLE_PINK;
 +#endif
@@ -2565,9 +2565,9 @@ index 9c0a4a1..32d550e 100644
  
 +static bool rose_palette(void)
 +{
-+	return (kawaii() && ui_theme != UI_THEME_HIGH_CONTRAST) ||
-+	       (ui_theme == UI_THEME_DARK && ui_style_available() &&
-+	        (ui_style == UI_STYLE_RADIOFOUNDRY || ui_style == UI_STYLE_FACTORY));
++	// Only the explicitly pink layout requests the rose palette.
++	// Factory and RadioFoundry keep the selected normal theme.
++	return kawaii() && ui_theme != UI_THEME_HIGH_CONTRAST;
 +}
 +
 +#if CONFIG_UI_BUBBLES
