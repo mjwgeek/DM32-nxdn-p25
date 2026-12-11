@@ -1,0 +1,82 @@
+name: Dark theme Phase 2 test
+
+on:
+  push:
+    branches: [test/restore-dark-p25p2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bison flex texinfo zlib1g-dev \
+            libgmp-dev libmpfr-dev libmpc-dev clang python3 nlohmann-json3-dev
+
+      # The C-SKY compiler and newlib are built once and kept between runs
+      - name: Restore C-SKY toolchain
+        id: toolchain
+        uses: actions/cache@v4
+        with:
+          path: toolchain
+          key: csky-toolchain-${{ runner.os }}-${{ hashFiles('tools/bootstrap_toolchain.sh', 'tools/bootstrap_newlib.sh', 'sources.lock.json') }}
+
+      - name: Build C-SKY toolchain
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        env:
+          SOURCES_ONLY: research/toolchain
+          JOBS: 4
+        run: |
+          sh tools/bootstrap_toolchain.sh
+          sh tools/bootstrap_newlib.sh
+
+      # RadioFoundry at its pinned commit plus integration/current/base.patch (tools/build_current.py)
+      - name: Check signal tools in release profiles
+        run: python3 tools/test_signal_tools_defaults.py
+
+      - name: Check Phase 2 release packaging
+        run: python3 -m unittest discover -s tests -p test_package_p25_phase2.py
+
+      - name: Build and package experimental P25 Phase 2
+        run: |
+          TREE=build/p25-phase2
+          python3 tools/build_current.py --tree "$TREE" --p25-phase2 --jobs 4
+          git -C "$TREE" fetch -q --depth=1 "$GITHUB_WORKSPACE" "$GITHUB_SHA"
+          cd "$TREE"
+          export MAKEFLAGS="CROSS=$GITHUB_WORKSPACE/toolchain/bin/csky-elf- RFOUNDRY_PRESET=custom CONFIG_P25=y CONFIG_P25_TRUNK=y CONFIG_DMR_REPLAY=n CONFIG_AIR_RAW=n CONFIG_NET_HTTP=n CONFIG_SFR=n CONFIG_DSTAR=y CONFIG_M17=y CONFIG_MDC1200=y CONFIG_MONITOR_SCAN=y CONFIG_CW=y CONFIG_SATELLITE_TLE=n"
+          python3 tools/release.py --board dm32 --version "${GITHUB_SHA:0:8}-p25p2" --git "$GITHUB_SHA"
+          python3 "$GITHUB_WORKSPACE/tools/package_p25_phase2.py" --source dist --out dist \
+            --board dm32 --git "$GITHUB_SHA"
+          (cd dist && sha256sum --check SHA256SUMS)
+
+      - name: Test P25 Phase 2 grants and receive timing
+        working-directory: build/p25-phase2/tests/host
+        run: |
+          make -j4 p25TrunkTest radioCoreTestP25T hrc7000AirTest phase2ReceiveGateTest
+          ./p25TrunkTest
+          ./radioCoreTestP25T
+          ./hrc7000AirTest
+          ./phase2ReceiveGateTest
+
+      - name: Run UI host tests
+        working-directory: build/p25-phase2/tests/host
+        run: |
+          make -j4 uiFlowTest settingsTest
+          ./uiFlowTest
+          ./settingsTest
+
+      - name: Keep experimental P25 Phase 2 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: p25-phase2-dm32
+          path: build/p25-phase2/dist/
+          if-no-files-found: error
+
